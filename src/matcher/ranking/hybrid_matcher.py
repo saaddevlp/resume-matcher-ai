@@ -15,7 +15,7 @@ DEFAULT_CONFIG_PATH = (
 
 
 def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict:
-    """Load ranking weights and guardrail settings from JSON."""
+    """Load ranking weights and validate the configuration."""
     with Path(config_path).open("r", encoding="utf-8") as file:
         config = json.load(file)
 
@@ -40,7 +40,7 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict:
 
 
 def _coverage(candidate_skills: set[str], target_skills: set[str]) -> float:
-    """Return the proportion of target skills found in the candidate."""
+    """Calculate the proportion of target skills found in the candidate."""
     if not target_skills:
         return 1.0
 
@@ -48,19 +48,18 @@ def _coverage(candidate_skills: set[str], target_skills: set[str]) -> float:
 
 
 def _text_similarity(resume_text: str, job_text: str) -> float:
-    """Calculate TF-IDF cosine similarity, safely handling empty text."""
+    """Calculate TF-IDF cosine similarity for two texts."""
     if not resume_text.strip() or not job_text.strip():
         return 0.0
 
     try:
-        matrix = TfidfVectorizer(
+        vectorizer = TfidfVectorizer(
             sublinear_tf=True,
             stop_words="english",
-        ).fit_transform([resume_text, job_text])
-
+        )
+        matrix = vectorizer.fit_transform([resume_text, job_text])
         return float(cosine_similarity(matrix[0:1], matrix[1:2])[0, 0])
     except ValueError:
-        # For example, both texts contain only stop words.
         return 0.0
 
 
@@ -68,18 +67,13 @@ def rank_candidate(
     resume: dict[str, Any],
     job: dict[str, Any],
     config_path: str | Path = DEFAULT_CONFIG_PATH,
+    *,
+    config: dict | None = None,
 ) -> dict[str, Any]:
-    """
-    Score one resume against one job.
+    """Score one resume against one job using hybrid ranking."""
+    if config is None:
+        config = load_config(config_path)
 
-    Resume fields:
-      skills, text, years_experience
-
-    Job fields:
-      mandatory_skills, preferred_skills, description,
-      min_years_experience
-    """
-    config = load_config(config_path)
     weights = config["weights"]
 
     candidate_skills = {
@@ -126,7 +120,10 @@ def rank_candidate(
     )
 
     score = min(raw_score, config["maximum_component_score"])
-    capped = mandatory_coverage < config["mandatory_skill_coverage_threshold"]
+    capped = (
+        mandatory_coverage
+        < config["mandatory_skill_coverage_threshold"]
+    )
 
     if capped:
         score = min(score, config["maximum_score_below_threshold"])
