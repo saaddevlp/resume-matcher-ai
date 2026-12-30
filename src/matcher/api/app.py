@@ -14,6 +14,11 @@ from pydantic import (
 )
 
 from matcher.ranking.hybrid_matcher import load_config, rank_candidate
+from matcher.safety.guardrails import (
+    CareerFeedback,
+    generate_offline_feedback,
+    sanitize_text,
+)
 from matcher.taxonomy.normalizer import extract_skills, load_taxonomy
 
 
@@ -52,6 +57,9 @@ class MatchResponse(BaseModel):
     score: float
     matched_required: list[str]
     missing_required: list[str]
+    feedback: CareerFeedback
+    injection_detected: bool
+    safety_flags: list[str]
     model_version: str
     latency_ms: float
     request_id: str
@@ -82,7 +90,11 @@ def match_candidate(payload: MatchRequest, request: Request):
     started = time.perf_counter()
     request_id = f"req_{uuid4().hex[:12]}"
 
-    extracted = request.app.state.taxonomy(payload.candidate_resume)
+    # Sanitize the resume before skill extraction or ranking.
+    safety_result = sanitize_text(payload.candidate_resume)
+    safe_resume = safety_result["sanitized_text"]
+
+    extracted = request.app.state.taxonomy(safe_resume)
     candidate_skills = set(extracted["canonical_skills"])
 
     def normalize_list(skills):
@@ -101,10 +113,11 @@ def match_candidate(payload: MatchRequest, request: Request):
     required = normalize_list(payload.required_skills)
     preferred = normalize_list(payload.preferred_skills)
 
+    # The deterministic ranking engine remains the source of the score.
     result = rank_candidate(
         resume={
             "skills": sorted(candidate_skills),
-            "text": payload.candidate_resume,
+            "text": safe_resume,
             "years_experience": float(payload.candidate_years_exp),
         },
         job={
@@ -118,10 +131,18 @@ def match_candidate(payload: MatchRequest, request: Request):
         config=request.app.state.ranking_config,
     )
 
+    missing_required = result["missing_required_skills"]
+
+    # Offline feedback uses only the trusted ranking result.
+    feedback = generate_offline_feedback(missing_required)
+
     return MatchResponse(
         score=result["score"],
         matched_required=result["matched_required_skills"],
-        missing_required=result["missing_required_skills"],
+        missing_required=missing_required,
+        feedback=feedback,
+        injection_detected=safety_result["injection_detected"],
+        safety_flags=safety_result["flags"],
         model_version=MODEL_VERSION,
         latency_ms=round((time.perf_counter() - started) * 1000, 2),
         request_id=request_id,
