@@ -6,6 +6,7 @@ from typing import Any
 from sklearn.feature_extraction.text import TfidfVectorizer
 from sklearn.metrics.pairwise import cosine_similarity
 
+from matcher.taxonomy.normalizer import extract_skills
 
 DEFAULT_CONFIG_PATH = (
     Path(__file__).resolve().parents[3]
@@ -37,6 +38,35 @@ def load_config(config_path: str | Path = DEFAULT_CONFIG_PATH) -> dict:
         raise ValueError("Ranking weights must sum to 1.0.")
 
     return config
+
+
+def _normalize_skills(skills: Any) -> set[str]:
+    """Normalize skill names and recognized aliases using the project taxonomy."""
+    normalized = set()
+
+    if not isinstance(skills, (list, tuple, set)):
+        return normalized
+
+    for skill in skills:
+        value = str(skill).strip()
+        if not value:
+            continue
+
+        extracted = extract_skills(value)
+        canonical = extracted.get("canonical_skills", [])
+
+        # Use taxonomy matches when available. Otherwise preserve the
+        # normalized original value so unknown skills are not discarded.
+        if canonical:
+            normalized.update(
+                str(item).strip().casefold()
+                for item in canonical
+                if str(item).strip()
+            )
+        else:
+            normalized.add(value.casefold())
+
+    return normalized
 
 
 def _coverage(candidate_skills: set[str], target_skills: set[str]) -> float:
@@ -76,21 +106,9 @@ def rank_candidate(
 
     weights = config["weights"]
 
-    candidate_skills = {
-        str(skill).strip().casefold()
-        for skill in resume.get("skills", [])
-        if str(skill).strip()
-    }
-    mandatory = {
-        str(skill).strip().casefold()
-        for skill in job.get("mandatory_skills", [])
-        if str(skill).strip()
-    }
-    preferred = {
-        str(skill).strip().casefold()
-        for skill in job.get("preferred_skills", [])
-        if str(skill).strip()
-    }
+    candidate_skills = _normalize_skills(resume.get("skills", []))
+    mandatory = _normalize_skills(job.get("mandatory_skills", []))
+    preferred = _normalize_skills(job.get("preferred_skills", []))
 
     mandatory_coverage = _coverage(candidate_skills, mandatory)
     preferred_coverage = _coverage(candidate_skills, preferred)
@@ -120,6 +138,7 @@ def rank_candidate(
     )
 
     score = min(raw_score, config["maximum_component_score"])
+
     capped = (
         mandatory_coverage
         < config["mandatory_skill_coverage_threshold"]
